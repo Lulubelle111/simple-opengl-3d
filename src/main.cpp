@@ -36,13 +36,34 @@ enum class DrawingMode {
 };
 DrawingMode currentDrawingMode = DrawingMode::SOLID; // Default to solid drawing
 
-// --- Cursor State (NEW) ---
+// --- Cursor State ---
 bool cursor_locked = true; // True when mouse is captured for camera, false when visible for UI
 
 // --- Input Debounce Flags ---
 static bool m_key_pressed_last_frame = false;
 static bool escape_key_pressed_last_frame = false;
 // --------------------------------------------------------
+
+// --- NEW: Culling and Clipping Flags ---
+bool enableBackfaceCulling = true; // Toggle for back-face culling
+
+// Enum for how the main frustum projection is calculated
+enum class FrustumProjectionMode {
+    CAMERA_FOV_DEFAULT_PLANES, // Use camera.Zoom, default 0.1/100 near/far
+    CUSTOM_FOV,                // Use custom FOV value
+    CUSTOM_NEAR_FAR_PLANES     // Use camera.Zoom, custom near/far values
+};
+FrustumProjectionMode currentFrustumProjectionMode = FrustumProjectionMode::CAMERA_FOV_DEFAULT_PLANES;
+
+float customFOV = 45.0f; // Default custom FOV value
+float customNearPlane = 0.1f; // Default custom near plane
+float customFarPlane = 100.0f; // Default custom far plane
+
+// Toggle for an *additional* clipping plane using gl_ClipDistance
+bool enableAdditionalClipPlane = false;
+float additionalClipZOffset = 2.0f; // Offset for the additional Z-plane in view space
+
+// ---------------------------------------
 
 
 // --- Function Prototypes ---
@@ -78,10 +99,6 @@ int main() {
     glfwSetScrollCallback(window, scroll_callback);
     glfwSetMouseButtonCallback(window, mouse_button_callback);
 
-    // Initial cursor mode will be set in the main loop, not here (NEW)
-    // glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-
-
     // 3. Initialize GLAD: Load all OpenGL function pointers
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) {
         std::cerr << "Failed to initialize GLAD" << std::endl;
@@ -100,13 +117,10 @@ int main() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO(); (void)io;
-    // io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;     // Enable Keyboard Controls (can conflict with engine input if not handled carefully)
-    // io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;      // Enable Gamepad Controls
-
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
 
     // Setup Platform/Renderer backends
-    ImGui_ImplGlfw_InitForOpenGL(window, false); // true enables mouse/keyboard callbacks for ImGui to handle
+    ImGui_ImplGlfw_InitForOpenGL(window, false); // false: main.cpp handles forwarding callbacks to ImGui
     ImGui_ImplOpenGL3_Init("#version 330 core"); // Match your GLSL version
 
     // Set ImGui style (optional)
@@ -116,6 +130,11 @@ int main() {
 
     // 4. Enable Depth Testing (important for 3D objects to render correctly)
     glEnable(GL_DEPTH_TEST);
+    // Enable initial Back-face Culling setup
+    glEnable(GL_CULL_FACE); // Enable face culling
+    glCullFace(GL_BACK);    // Specify that back faces are culled
+    glFrontFace(GL_CCW);    // Specify that front faces are counter-clockwise (default)
+
 
     // 5. Instantiate Shader and Mesh objects
     Shader ourShader("shaders/basic_shader.vert", "shaders/basic_shader.frag");
@@ -138,14 +157,13 @@ int main() {
         ImGui::NewFrame();
         // -----------------------
 
-        // --- NEW: Set cursor mode and ImGui's internal cursor drawing every frame ---
+        // --- Set cursor mode and ImGui's internal cursor drawing every frame ---
         if (cursor_locked) {
-            // glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED); // Lock and hide cursor
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED); // Lock and hide cursor
             ImGui::GetIO().MouseDrawCursor = false; // Tell ImGui NOT to draw its own software cursor
         } else {
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL); // Unlock and show cursor
-            ImGui::GetIO().MouseDrawCursor = false; // Tell ImGui to draw its own software cursor
+            ImGui::GetIO().MouseDrawCursor = false; // Tell ImGui to draw its own software cursor (should be true when unlocked)
         }
         // -------------------------------------------------------------------------
 
@@ -161,14 +179,41 @@ int main() {
             currentDrawingMode = DrawingMode::WIREFRAME;
         }
         ImGui::Text("Press 'M' to toggle mode");
-        ImGui::Text("Press 'Escape' to toggle mouse/UI"); // Instructions for user
-        ImGui::Text("Click on background to resume camera"); // New instruction
+        ImGui::Text("Press 'Escape' to toggle mouse/UI");
+        ImGui::Text("Click on background to resume camera");
+        ImGui::Separator(); // Adds a horizontal line for separation
 
-        // You can add more controls here (e.g., sliders for light position, object scale)
-        // Example:
-        // static float rotationSpeed = 25.0f;
-        // ImGui::SliderFloat("Rotation Speed", &rotationSpeed, 0.0f, 100.0f);
-        // model = glm::rotate(model, (float)glfwGetTime() * glm::radians(rotationSpeed), glm::vec3(0.0f, 1.0f, 0.0f));
+        // Back-face Culling Toggle
+        ImGui::Checkbox("Enable Back-face Culling", &enableBackfaceCulling);
+        ImGui::Text("Currently: %s", enableBackfaceCulling ? "Enabled" : "Disabled");
+        ImGui::Separator();
+
+        // Frustum Projection Definition
+        ImGui::Text("View Frustum Definition:");
+        ImGui::Text("(Affects clipping behind camera, FOV, depth)");
+        ImGui::RadioButton("Camera FOV (Default Near/Far)", reinterpret_cast<int*>(&currentFrustumProjectionMode), static_cast<int>(FrustumProjectionMode::CAMERA_FOV_DEFAULT_PLANES));
+        ImGui::RadioButton("Custom FOV", reinterpret_cast<int*>(&currentFrustumProjectionMode), static_cast<int>(FrustumProjectionMode::CUSTOM_FOV));
+        if (currentFrustumProjectionMode == FrustumProjectionMode::CUSTOM_FOV) {
+            ImGui::SliderFloat("FOV Angle", &customFOV, 1.0f, 90.0f, "%.1f degrees");
+        }
+        ImGui::RadioButton("Custom Near/Far Planes", reinterpret_cast<int*>(&currentFrustumProjectionMode), static_cast<int>(FrustumProjectionMode::CUSTOM_NEAR_FAR_PLANES));
+        if (currentFrustumProjectionMode == FrustumProjectionMode::CUSTOM_NEAR_FAR_PLANES) {
+            ImGui::SliderFloat("Near Plane", &customNearPlane, 0.01f, 10.0f, "%.2f");
+            ImGui::SliderFloat("Far Plane", &customFarPlane, 10.0f, 500.0f, "%.1f");
+            if (customNearPlane >= customFarPlane) customFarPlane = customNearPlane + 0.1f; // Ensure Far > Near
+        }
+        ImGui::Text("Note: Frustum clipping is always active.");
+        ImGui::Separator();
+
+        // Additional Clipping Plane (using gl_ClipDistance)
+        ImGui::Checkbox("Enable Additional Clip Plane (Z-View Space)", &enableAdditionalClipPlane);
+        if (enableAdditionalClipPlane) {
+            ImGui::SliderFloat("Clip Plane Z Offset", &additionalClipZOffset, -5.0f, 5.0f, "%.3f");
+        }
+        ImGui::Text("This provides custom 'slicing' functionality.");
+        ImGui::Text("The Sutherland-Hodgman algorithm is CPU-based");
+        ImGui::Text("and not implemented for real-time mesh modification.");
+
 
         ImGui::End(); // End the ImGui window
         // ---------------------------
@@ -184,12 +229,32 @@ int main() {
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL); // Draw solid polygons
         }
 
-        // Use our custom shader program
+        // Apply Back-face Culling setting
+        if (enableBackfaceCulling) {
+            glEnable(GL_CULL_FACE);
+        } else {
+            glDisable(GL_CULL_FACE);
+        }
+
         ourShader.use();
 
-        // Pass projection matrix to shader (calculated from camera's FOV/Zoom)
-        glm::mat4 projection = glm::perspective(glm::radians(camera.Zoom), (float)SCR_WIDTH / (float)SCR_HEIGHT, 0.1f, 100.0f);
+        // Calculate projection matrix based on current frustum mode
+        glm::mat4 projection;
+        float aspectRatio = (float)SCR_WIDTH / (float)SCR_HEIGHT;
+
+        switch (currentFrustumProjectionMode) {
+            case FrustumProjectionMode::CAMERA_FOV_DEFAULT_PLANES:
+                projection = glm::perspective(glm::radians(camera.Zoom), aspectRatio, 0.1f, 100.0f);
+                break;
+            case FrustumProjectionMode::CUSTOM_FOV:
+                projection = glm::perspective(glm::radians(customFOV), aspectRatio, 0.1f, 100.0f);
+                break;
+            case FrustumProjectionMode::CUSTOM_NEAR_FAR_PLANES:
+                projection = glm::perspective(glm::radians(camera.Zoom), aspectRatio, customNearPlane, customFarPlane);
+                break;
+        }
         ourShader.setMat4("projection", projection);
+
 
         // Pass view matrix to shader (from camera's position and orientation)
         glm::mat4 view = camera.getViewMatrix();
@@ -200,6 +265,15 @@ int main() {
         model = glm::rotate(model, (float)glfwGetTime() * glm::radians(25.0f), glm::vec3(0.0f, 1.0f, 0.0f)); // Rotate around Y-axis
         model = glm::scale(model, glm::vec3(2.0f)); // Model scale
         ourShader.setMat4("model", model);
+
+        // Apply Additional Clipping Plane setting
+        if (enableAdditionalClipPlane) {
+            glEnable(GL_CLIP_DISTANCE0); // Enable clipping distance 0
+            // Plane normal (0,0,1) with D=additionalClipZOffset. Clips V_Z > -additionalClipZOffset (in view space).
+            ourShader.setVec4("viewClipPlane", glm::vec4(0.0f, 0.0f, 1.0f, additionalClipZOffset));
+        } else {
+            glDisable(GL_CLIP_DISTANCE0); // Disable clipping distance 0
+        }
 
         // Draw the Porsche mesh
         porscheMesh.Draw();
@@ -238,7 +312,6 @@ void processInput(GLFWwindow *window) {
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
         if (!escape_key_pressed_last_frame) { // Only toggle on key press, not while held down
             cursor_locked = !cursor_locked; // Toggle the state of the cursor
-            // glfwSetInputMode and ImGui::GetIO().MouseDrawCursor are now set in main loop
             firstMouse = true; // Reset mouse position to prevent jumps when re-capturing
             escape_key_pressed_last_frame = true;
         }
@@ -287,10 +360,11 @@ void framebuffer_size_callback(GLFWwindow* window, int width, int height) {
 // Callback for mouse movement (for camera look)
 void mouse_callback(GLFWwindow* window, double xposIn, double yposIn) {
     // 1. FORWARD MOUSE POSITION EVENTS TO IMGUI FIRST (REQUIRED when InitForOpenGL is false)
-    ImGui_ImplGlfw_CursorPosCallback(window, xposIn, yposIn); // <--- ADD THIS LINE
+    ImGui_ImplGlfw_CursorPosCallback(window, xposIn, yposIn);
 
     // Only process mouse movement for camera if the cursor is locked.
-    if (!cursor_locked) {
+    // AND ImGui is not capturing mouse (e.g. dragging a window).
+    if (!cursor_locked || ImGui::GetIO().WantCaptureMouse) {
         firstMouse = true; // Reset firstMouse to prevent jump when re-capturing camera control
         return;
     }
@@ -316,10 +390,11 @@ void mouse_callback(GLFWwindow* window, double xposIn, double yposIn) {
 // Callback for mouse scroll (for camera zoom/FOV)
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset) {
     // 1. FORWARD MOUSE SCROLL EVENTS TO IMGUI FIRST (REQUIRED when InitForOpenGL is false)
-    ImGui_ImplGlfw_ScrollCallback(window, xoffset, yoffset); // <--- ADD THIS LINE
+    ImGui_ImplGlfw_ScrollCallback(window, xoffset, yoffset);
 
-    // Only process scroll for camera zoom if the cursor is locked.
-    if (!cursor_locked) {
+    // Only process scroll for camera zoom if the cursor is locked
+    // AND ImGui is not capturing scroll (e.g. scrolling in a widget).
+    if (!cursor_locked || ImGui::GetIO().WantCaptureMouse) {
         return;
     }
     camera.processMouseScroll(static_cast<float>(yoffset));
@@ -328,22 +403,13 @@ void scroll_callback(GLFWwindow* window, double xoffset, double yoffset) {
 // Callback for mouse button presses
 void mouse_button_callback(GLFWwindow* window, int button, int action, int mods) {
     // 1. Always forward mouse button events to ImGui first.
-    // This allows ImGui to process clicks on its widgets.
     ImGui_ImplGlfw_MouseButtonCallback(window, button, action, mods);
 
     // 2. Our custom logic: if left click and cursor is unlocked AND ImGui is not capturing mouse, lock cursor
     if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
-        // If cursor is currently UNLOCKED (i.e., we are in UI mode)
-        // AND ImGui is NOT actively consuming this click (meaning the click was outside an ImGui widget).
         if (!cursor_locked && !ImGui::GetIO().WantCaptureMouse) {
-
             cursor_locked = true; // Lock the cursor
-            // glfwSetInputMode and ImGui::GetIO().MouseDrawCursor are now set in main loop
             firstMouse = true; // Important: reset firstMouse to prevent camera "jump"
         }
     }
-    // You could add a direct 'Exit Program' logic here if you want a quick exit button
-    // if (button == GLFW_MOUSE_BUTTON_RIGHT && action == GLFW_PRESS && !cursor_locked && !ImGui::GetIO().WantCaptureMouse) {
-    //    glfwSetWindowShouldClose(window, true);
-    // }
 }

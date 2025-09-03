@@ -6,9 +6,13 @@ uniform mat4 model;       // Transforms object from its local space to world spa
 uniform mat4 view;        // Transforms object from world space to camera's view space
 uniform mat4 projection;  // Transforms object from camera's view space to clip space (what's visible)
 
+uniform vec4 viewClipPlane; // Custom clipping plane defined in view space
+
 void main()
 {
-    // Multiply the vertex position by the model, view, and projection matrices
-    // to get its final position in clip space (which OpenGL then renders).
     gl_Position = projection * view * model * vec4(aPos, 1.0);
+
+    // Calculate the signed distance from the vertex to the custom clipping plane.
+    // If this value is positive, the fragment will be clipped by OpenGL.
+    gl_ClipDistance[0] = dot(view * model * vec4(aPos, 1.0), viewClipPlane);
 }

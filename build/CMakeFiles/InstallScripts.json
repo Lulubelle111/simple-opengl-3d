@@ -1,0 +1,7 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/hal9000/Fax/IRG/irg-popravni/build/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

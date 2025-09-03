@@ -1,0 +1,4 @@
+/home/hal9000/Fax/IRG/irg-popravni/build/CMakeFiles/My3DEngine.dir
+/home/hal9000/Fax/IRG/irg-popravni/build/CMakeFiles/glad_loader.dir
+/home/hal9000/Fax/IRG/irg-popravni/build/CMakeFiles/edit_cache.dir
+/home/hal9000/Fax/IRG/irg-popravni/build/CMakeFiles/rebuild_cache.dir
